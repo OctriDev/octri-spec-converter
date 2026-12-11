@@ -11,6 +11,9 @@ const MAX_BYTES: usize = octri_converter::MAX_ENVELOPE_BYTES;
 struct Envelope {
     abi_version: u32,
     request: Request,
+    /// Validate into the shared-node graph instead of a copied-out document.
+    #[serde(default)]
+    graph: bool,
 }
 
 fn failure(code: &str, message: &str) -> ParserError {
@@ -71,21 +74,27 @@ fn execute() -> octri_parser::Result<Report> {
             "Parser service accepts supplied source bytes only; file and network capabilities are unavailable",
         ));
     }
-    octri_parser::execute(envelope.request, &mut NoIo)
+    // Hosts read source text, not per-node source locations or a second parsed
+    // copy of each source. Those were most of a large specification's report.
+    if envelope.graph {
+        let mut report = octri_parser::execute_graph(envelope.request, &mut NoIo)?;
+        if let Some(graph) = &mut report.graph {
+            graph.origins.clear();
+        }
+        return Ok(report);
+    }
+    let mut report = octri_parser::execute(envelope.request, &mut NoIo)?;
+    for source in &mut report.sources {
+        source.document = serde_json::Value::Null;
+        source.locations.clear();
+    }
+    // `document` already serializes the graph.
+    report.graph = None;
+    Ok(report)
 }
 
 fn main() {
-    // Hosts read source text, not per-node source locations, a second parsed copy
-    // of each source, or the identity graph that `document` already serializes.
-    // Those were most of a large specification's report.
-    let result = execute().map(|mut report| {
-        for source in &mut report.sources {
-            source.document = serde_json::Value::Null;
-            source.locations.clear();
-        }
-        report.graph = None;
-        report
-    });
+    let result = execute();
     let mut failed = result.is_err();
     let mut output = octri_parser::wire::encode_report(result);
     if output.len() > MAX_BYTES {

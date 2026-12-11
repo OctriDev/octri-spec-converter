@@ -185,3 +185,17 @@ fn hosted_parser_omits_locations_source_copies_and_graph() -> Result<(), Box<dyn
     }
     Ok(())
 }
+
+#[test]
+fn hosted_parser_returns_the_shared_graph_on_request() -> Result<(), Box<dyn std::error::Error>> {
+    let mut input = request();
+    input["request"]["operation"] = json!("validate");
+    input["graph"] = json!(true);
+    let (code, report) = execute(input)?;
+    assert_eq!(code, 0, "{report}");
+    assert_eq!(report["Ok"]["document"], Value::Null);
+    let graph = &report["Ok"]["graph"];
+    assert!(graph["root"].is_u64() && graph["nodes"].as_array().is_some_and(|n| !n.is_empty()));
+    assert_eq!(graph["origins"], json!([]));
+    Ok(())
+}

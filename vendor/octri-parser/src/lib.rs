@@ -193,7 +193,7 @@ pub fn execute_document(request: Request, resolver: &mut dyn Resolver) -> Result
             },
         ));
     }
-    let report = execute_inner(request, resolver, false)?;
+    let report = execute_inner(request, resolver, false, true)?;
     Ok(DocumentOutput {
         document: report.document,
         graph: report.graph,
@@ -204,10 +204,33 @@ pub fn execute_document(request: Request, resolver: &mut dyn Resolver) -> Result
 /// between calls. `analyze` reports failures as diagnostics; other operations
 /// return `ParserError` on invalid input or unresolved references.
 pub fn execute(request: Request, resolver: &mut dyn Resolver) -> Result<Report> {
-    execute_inner(request, resolver, true)
+    execute_inner(request, resolver, true, true)
 }
 
-fn execute_inner(request: Request, resolver: &mut dyn Resolver, detailed: bool) -> Result<Report> {
+/// Validate and dereference into [`Report::graph`] without exporting a tree.
+/// A shared target stays one node, so a description whose copied-out tree
+/// exceeds the output limits still dereferences; hosts rebuild object identity
+/// from the graph. `document`, sources and references are left empty.
+pub fn execute_graph(request: Request, resolver: &mut dyn Resolver) -> Result<Report> {
+    if request.operation != Operation::Validate {
+        return Err(ParserError::new(
+            "INVALID_OPERATION",
+            "Graph output is available for validate only",
+            Address {
+                uri: request.input.uri,
+                pointer: String::new(),
+            },
+        ));
+    }
+    execute_inner(request, resolver, false, false)
+}
+
+fn execute_inner(
+    request: Request,
+    resolver: &mut dyn Resolver,
+    detailed: bool,
+    export: bool,
+) -> Result<Report> {
     let analyze = request.operation == Operation::Analyze;
     let mut report = Report {
         valid: false,
@@ -236,6 +259,7 @@ fn execute_inner(request: Request, resolver: &mut dyn Resolver, detailed: bool) 
         &mut session,
         &mut report,
         detailed,
+        export,
     );
     if let Err(error) = result {
         session.push_error(error);
@@ -277,6 +301,7 @@ fn run(
     session: &mut session::Session<'_>,
     report: &mut Report,
     detailed: bool,
+    export: bool,
 ) -> Result<()> {
     let normalize = session.options.validate.mode == ValidationMode::Compatible
         && matches!(operation, Operation::Validate | Operation::Analyze);
@@ -325,7 +350,9 @@ fn run(
     }
     if matches!(operation, Operation::Dereference | Operation::Validate) {
         let graph = graph::dereference(session)?;
-        let exported = if detailed {
+        let exported = if !export {
+            Ok(None)
+        } else if detailed {
             graph.to_value(&session.options.limits).map(Some)
         } else {
             graph.check_output(&session.options.limits).map(|()| None)

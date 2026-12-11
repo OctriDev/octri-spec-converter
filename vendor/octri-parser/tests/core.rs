@@ -900,3 +900,43 @@ fn references_to_overlapping_parent_and_child_targets_share_graph_nodes() {
     let scalar = field(field(field(child, "properties"), "id"), "type");
     assert_eq!(field(schemas, "CScalar"), scalar);
 }
+
+#[test]
+fn graph_output_keeps_shared_targets_past_the_tree_export_limits() {
+    let leaf: serde_json::Map<String, Value> = (0..10)
+        .map(|i| (format!("f{i}"), json!({"type":"string"})))
+        .collect();
+    let uses: serde_json::Map<String, Value> = (0..10)
+        .map(|i| (format!("p{i}"), json!({"$ref":"#/components/schemas/Leaf"})))
+        .collect();
+    let mut bounded = request(
+        Operation::Validate,
+        api(
+            "3.1.2",
+            json!({
+                "Leaf": {"type":"object","properties":leaf},
+                "Many": {"type":"object","properties":uses}
+            }),
+        ),
+    );
+    bounded.options.limits.max_nodes = 150;
+    let copied = execute(bounded.clone(), &mut NoIo).unwrap_err();
+    assert_eq!(copied.diagnostics[0].code, "LIMIT_OUTPUT_NODES");
+
+    let report = octri_parser::execute_graph(bounded.clone(), &mut NoIo).unwrap();
+    assert!(report.valid && report.document.is_none());
+    let graph = report.graph.unwrap();
+    let field = |node: usize, key: &str| match &graph.nodes[node] {
+        GraphNode::Object(fields) => fields[key],
+        _ => panic!("Expected object"),
+    };
+    let schemas = field(field(graph.root, "components"), "schemas");
+    let uses = field(field(schemas, "Many"), "properties");
+    for i in 0..10 {
+        assert_eq!(field(uses, &format!("p{i}")), field(schemas, "Leaf"));
+    }
+
+    bounded.operation = Operation::Analyze;
+    let refused = octri_parser::execute_graph(bounded, &mut NoIo).unwrap_err();
+    assert_eq!(refused.diagnostics[0].code, "INVALID_OPERATION");
+}
