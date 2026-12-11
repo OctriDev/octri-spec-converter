@@ -78,9 +78,9 @@ fn execute() -> octri_parser::Result<Report> {
     // copy of each source. Those were most of a large specification's report.
     if envelope.graph {
         let mut report = octri_parser::execute_graph(envelope.request, &mut NoIo)?;
-        if let Some(graph) = &mut report.graph {
-            graph.origins.clear();
-        }
+        // A graph host reads the dereferenced description; validation has
+        // already used the inspection, which was 40% of a large reply.
+        report.inspection = None;
         return Ok(report);
     }
     let mut report = octri_parser::execute(envelope.request, &mut NoIo)?;

@@ -210,7 +210,8 @@ pub fn execute(request: Request, resolver: &mut dyn Resolver) -> Result<Report> 
 /// Validate and dereference into [`Report::graph`] without exporting a tree.
 /// A shared target stays one node, so a description whose copied-out tree
 /// exceeds the output limits still dereferences; hosts rebuild object identity
-/// from the graph. `document`, sources and references are left empty.
+/// from the graph. `document`, sources, references and the graph's origins
+/// are left empty.
 pub fn execute_graph(request: Request, resolver: &mut dyn Resolver) -> Result<Report> {
     if request.operation != Operation::Validate {
         return Err(ParserError::new(
@@ -349,7 +350,7 @@ fn run(
         report.document = Some(bundle::bundle(session)?);
     }
     if matches!(operation, Operation::Dereference | Operation::Validate) {
-        let graph = graph::dereference(session)?;
+        let graph = graph::dereference(session, export)?;
         let exported = if !export {
             Ok(None)
         } else if detailed {

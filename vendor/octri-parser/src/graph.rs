@@ -10,7 +10,11 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+
+// Every graph node costs several address lookups; SipHash dominated them.
+// foldhash stays randomly seeded per process.
+use foldhash::{HashMap, HashMapExt, HashSet, HashSetExt};
 
 pub type NodeId = usize;
 
@@ -140,9 +144,11 @@ impl Graph {
     }
 }
 
-pub(crate) fn dereference(session: &Session<'_>) -> Result<Graph> {
+/// `origins` records each node's source address for tree export errors.
+pub(crate) fn dereference(session: &Session<'_>, origins: bool) -> Result<Graph> {
     let mut builder = Builder {
         session,
+        origins,
         graph: Graph {
             root: 0,
             nodes: Vec::new(),
@@ -168,6 +174,7 @@ pub(crate) fn dereference(session: &Session<'_>) -> Result<Graph> {
 
 struct Builder<'a, 'b> {
     session: &'a Session<'b>,
+    origins: bool,
     graph: Graph,
     memo: HashMap<Address, NodeId>,
     active: HashSet<Address>,
@@ -186,7 +193,9 @@ impl Builder<'_, '_> {
         }
         let id = self.graph.nodes.len();
         self.graph.nodes.push(GraphNode::Scalar(Value::Null));
-        self.graph.origins.push(address.clone());
+        if self.origins {
+            self.graph.origins.push(address.clone());
+        }
         Ok(id)
     }
 
@@ -448,79 +457,71 @@ impl Builder<'_, '_> {
         if container {
             self.active.insert(address.clone());
         }
-        self.graph.nodes[id] =
-            match value {
-                Value::Object(map) => {
-                    let mut fields = BTreeMap::new();
-                    for (key, child_value) in map {
-                        let child = Address {
-                            uri: address.uri.clone(),
-                            pointer: pointer::child(&address.pointer, key),
-                        };
-                        fields.insert(
-                            key.clone(),
-                            self.build_value(
-                                &child,
-                                child_value,
-                                syntax::next_schema(
-                                    context,
-                                    key,
-                                    child_value,
-                                    value.get("items").is_some_and(Value::is_array),
-                                    self.session.dialect,
-                                    self.session
-                                        .contexts
-                                        .get(address)
-                                        .map(|node| node.schema_dialect)
-                                        .unwrap_or_default(),
-                                ),
-                                depth + 1,
-                            )?,
-                        );
-                    }
-                    if context == Context::Schema
-                        && self.session.dialect.modern_schema()
-                        && self.session.contexts.get(address).is_some_and(|context| {
-                            context.schema_dialect.ignores_reference_siblings()
-                        })
-                        && !fields.contains_key("$schema")
-                    {
-                        let dialect = self.allocate(address)?;
-                        self.graph.nodes[dialect] = GraphNode::Scalar(Value::String(
-                            self.session
-                                .contexts
-                                .get(address)
-                                .map(|context| context.schema_dialect)
-                                .unwrap_or_default()
-                                .uri()
-                                .into(),
-                        ));
-                        fields.insert("$schema".into(), dialect);
-                    }
-                    GraphNode::Object(fields)
-                }
-                Value::Array(values) => {
-                    let mut items = Vec::new();
-                    for (i, child_value) in values.iter().enumerate() {
-                        let child = Address {
-                            uri: address.uri.clone(),
-                            pointer: pointer::child(&address.pointer, &i.to_string()),
-                        };
-                        items.push(self.build_value(
+        self.graph.nodes[id] = match value {
+            Value::Object(map) => {
+                let node_dialect = self
+                    .session
+                    .contexts
+                    .get(address)
+                    .map(|node| node.schema_dialect);
+                let mut fields = BTreeMap::new();
+                for (key, child_value) in map {
+                    let child = Address {
+                        uri: address.uri.clone(),
+                        pointer: pointer::child(&address.pointer, key),
+                    };
+                    fields.insert(
+                        key.clone(),
+                        self.build_value(
                             &child,
                             child_value,
-                            if context == Context::SchemaArray {
-                                Context::Schema
-                            } else {
-                                context
-                            },
+                            syntax::next_schema(
+                                context,
+                                key,
+                                child_value,
+                                value.get("items").is_some_and(Value::is_array),
+                                self.session.dialect,
+                                node_dialect.unwrap_or_default(),
+                            ),
                             depth + 1,
-                        )?);
-                    }
-                    GraphNode::Array(items)
+                        )?,
+                    );
                 }
-                _ => GraphNode::Scalar(value.clone()),
-            };
+                if context == Context::Schema
+                    && self.session.dialect.modern_schema()
+                    && node_dialect.is_some_and(|dialect| dialect.ignores_reference_siblings())
+                    && !fields.contains_key("$schema")
+                {
+                    let dialect = self.allocate(address)?;
+                    self.graph.nodes[dialect] = GraphNode::Scalar(Value::String(
+                        node_dialect.unwrap_or_default().uri().into(),
+                    ));
+                    fields.insert("$schema".into(), dialect);
+                }
+                GraphNode::Object(fields)
+            }
+            Value::Array(values) => {
+                let mut items = Vec::new();
+                for (i, child_value) in values.iter().enumerate() {
+                    let child = Address {
+                        uri: address.uri.clone(),
+                        pointer: pointer::child(&address.pointer, &i.to_string()),
+                    };
+                    items.push(self.build_value(
+                        &child,
+                        child_value,
+                        if context == Context::SchemaArray {
+                            Context::Schema
+                        } else {
+                            context
+                        },
+                        depth + 1,
+                    )?);
+                }
+                GraphNode::Array(items)
+            }
+            _ => GraphNode::Scalar(value.clone()),
+        };
         if container {
             self.active.remove(address);
         }

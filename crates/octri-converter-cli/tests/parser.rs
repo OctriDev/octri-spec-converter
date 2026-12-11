@@ -197,5 +197,6 @@ fn hosted_parser_returns_the_shared_graph_on_request() -> Result<(), Box<dyn std
     let graph = &report["Ok"]["graph"];
     assert!(graph["root"].is_u64() && graph["nodes"].as_array().is_some_and(|n| !n.is_empty()));
     assert_eq!(graph["origins"], json!([]));
+    assert!(report["Ok"].get("inspection").is_none_or(Value::is_null));
     Ok(())
 }

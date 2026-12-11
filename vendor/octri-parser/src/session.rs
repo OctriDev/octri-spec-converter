@@ -10,7 +10,9 @@ use crate::{
     syntax::{self, Context},
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+
+use foldhash::{HashMap, HashMapExt};
 use std::sync::Arc;
 
 /// Host I/O is deliberately separate from syntax and reference semantics.
@@ -727,19 +729,38 @@ impl<'a> Session<'a> {
         let root_resource = Arc::new(root.clone());
         // Parent contexts precede children in traversal order. Maps and arrays also
         // have entries so resource scope crosses collection boundaries correctly.
+        // The traversal is depth-first and records every container, so a node's
+        // parent is its nearest open ancestor here, or lies outside this subtree.
+        let mut ancestors: Vec<(String, Arc<str>, Arc<Address>)> = Vec::new();
         for (path, context, value, has_reference, schema_dialect) in nodes {
+            while ancestors.last().is_some_and(|(ancestor, ..)| {
+                !path
+                    .strip_prefix(ancestor.as_str())
+                    .is_some_and(|tail| tail.starts_with('/'))
+            }) {
+                ancestors.pop();
+            }
+            let parent = path
+                .rsplit_once('/')
+                .and_then(|(parent, _)| match ancestors.last() {
+                    Some((ancestor, base, resource)) if ancestor == parent => {
+                        Some((base.clone(), resource.clone()))
+                    }
+                    _ => self
+                        .contexts
+                        .get(&Address {
+                            uri: uri.into(),
+                            pointer: parent.into(),
+                        })
+                        .map(|p| (p.base.clone(), p.resource.clone())),
+                });
+            let (mut base, mut resource) =
+                parent.unwrap_or_else(|| (root_base.clone(), root_resource.clone()));
             let address = Address {
                 uri: uri.into(),
-                pointer: path.clone(),
+                pointer: path,
             };
-            let parent = path.rsplit_once('/').and_then(|(p, _)| {
-                self.contexts.get(&Address {
-                    uri: uri.into(),
-                    pointer: p.into(),
-                })
-            });
-            let mut base = parent.map_or_else(|| root_base.clone(), |p| p.base.clone());
-            let mut resource = parent.map_or_else(|| root_resource.clone(), |p| p.resource.clone());
+            let path = &address.pointer;
             if api_dialect.modern_schema() && context == Context::Schema {
                 if let Some(id) = value.get(schema_dialect.identifier()) {
                     if let Some(id) = id.as_str() {
@@ -790,7 +811,7 @@ impl<'a> Session<'a> {
                         "$recursiveAnchor must be a boolean",
                         Address {
                             uri: address.uri.clone(),
-                            pointer: pointer::child(&path, "$recursiveAnchor"),
+                            pointer: pointer::child(path, "$recursiveAnchor"),
                         },
                     ));
                 }
@@ -820,6 +841,7 @@ impl<'a> Session<'a> {
             if has_reference {
                 self.reference_nodes.insert(address.clone());
             }
+            ancestors.push((address.pointer.clone(), base.clone(), resource.clone()));
             self.contexts.insert(
                 address,
                 NodeContext {
