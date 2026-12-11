@@ -165,3 +165,23 @@ fn resource_uris_never_authorize_implicit_reads() -> Result<(), Box<dyn std::err
     }
     Ok(())
 }
+
+#[test]
+fn hosted_parser_omits_locations_source_copies_and_graph() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut input = request();
+    input["request"]["operation"] = json!("validate");
+    let (code, report) = execute(input)?;
+    assert_eq!(code, 0, "{report}");
+    assert!(report["Ok"]["document"]["paths"]["/events"].is_object());
+    assert!(report["Ok"].get("graph").is_none(), "{report}");
+    for source in report["Ok"]["sources"]
+        .as_array()
+        .ok_or("sources missing")?
+    {
+        assert!(source["text"].is_string());
+        assert_eq!(source["document"], Value::Null);
+        assert_eq!(source["locations"], json!({}));
+    }
+    Ok(())
+}

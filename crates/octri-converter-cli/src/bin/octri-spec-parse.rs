@@ -75,7 +75,17 @@ fn execute() -> octri_parser::Result<Report> {
 }
 
 fn main() {
-    let result = execute();
+    // Hosts read source text, not per-node source locations, a second parsed copy
+    // of each source, or the identity graph that `document` already serializes.
+    // Those were most of a large specification's report.
+    let result = execute().map(|mut report| {
+        for source in &mut report.sources {
+            source.document = serde_json::Value::Null;
+            source.locations.clear();
+        }
+        report.graph = None;
+        report
+    });
     let mut failed = result.is_err();
     let mut output = octri_parser::wire::encode_report(result);
     if output.len() > MAX_BYTES {
