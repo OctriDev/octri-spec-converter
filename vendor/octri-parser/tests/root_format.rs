@@ -43,6 +43,56 @@ fn utf8_bom_preserves_source_bytes_and_json_token_locations()
 }
 
 #[test]
+fn bom_yaml_parses_with_original_text_and_positions() -> Result<(), Box<dyn std::error::Error>> {
+    let plain = "openapi: 3.2.1\ninfo:\n  title: A\n  version: '1'\npaths: {}\n";
+    let content = format!("\u{feff}{plain}");
+    let parse = |text: &str| {
+        octri_parser::parse_source("memory://test/api.yaml", text.into(), &Default::default())
+    };
+    let (source, expected) = (parse(&content)?, parse(plain)?);
+    assert_eq!(source.document, expected.document);
+    assert_eq!(source.text, content);
+    assert_eq!(source.bytes, content.len());
+    // The mark counts as one character, so only line 1 columns move.
+    for (pointer, shift) in [("/openapi", 1), ("/info/title", 0)] {
+        let (actual, plain) = (&source.locations[pointer], &expected.locations[pointer]);
+        assert_eq!(actual.line, plain.line);
+        assert_eq!(actual.column, plain.column.map(|column| column + shift));
+        assert_eq!(actual.offset, plain.offset.map(|offset| offset + 1));
+    }
+
+    let error = parse("\u{feff}a: &x !bad 1\n")
+        .err()
+        .ok_or("Unsupported tag was accepted")?;
+    let plain = parse("a: &x !bad 1\n")
+        .err()
+        .ok_or("Unsupported tag was accepted")?;
+    assert_eq!(error.diagnostics[0].code, plain.diagnostics[0].code);
+    assert_eq!(
+        error.diagnostics[0].location.column,
+        plain.diagnostics[0]
+            .location
+            .column
+            .map(|column| column + 1)
+    );
+
+    let report = execute(
+        Request {
+            operation: Operation::Validate,
+            input: Input {
+                uri: "memory://test/api.yaml".into(),
+                content: Some(content),
+                generated: false,
+            },
+            options: Options::default(),
+        },
+        &mut NoIo,
+    )?;
+    assert!(report.valid, "{:?}", report.diagnostics);
+    Ok(())
+}
+
+#[test]
 fn bom_does_not_make_malformed_json_valid() -> Result<(), Box<dyn std::error::Error>> {
     let error = octri_parser::parse_source(
         "https://api.example/openapi.json",

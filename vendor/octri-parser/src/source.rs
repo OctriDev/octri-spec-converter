@@ -89,7 +89,8 @@ fn read_syntax(
         }
     }
     let mut reader = Reader {
-        parser: Parser::new_from_str(&text),
+        parser: Parser::new_from_str(content),
+        has_bom: content.len() != text.len(),
         uri,
         limits,
         nodes: 0,
@@ -145,6 +146,9 @@ fn read_syntax(
 
 struct Reader<'a> {
     parser: Parser<std::str::Chars<'a>>,
+    /// The scanner reads past a leading byte order mark, which it would take
+    /// for part of the first key; positions still count it.
+    has_bom: bool,
     uri: &'a str,
     limits: &'a Limits,
     nodes: usize,
@@ -174,10 +178,21 @@ impl Reader<'_> {
                 pointer: pointer.into(),
             },
         );
-        error.diagnostics[0].location.line = Some(mark.line());
-        error.diagnostics[0].location.column = Some(mark.col() + 1);
-        error.diagnostics[0].location.offset = Some(mark.index());
+        error.diagnostics[0].location = self.locate(pointer, mark);
         error
+    }
+
+    /// Position in the original text.
+    fn locate(&self, pointer: &str, mark: Marker) -> Location {
+        Location {
+            address: Address {
+                uri: self.uri.into(),
+                pointer: pointer.into(),
+            },
+            line: Some(mark.line()),
+            column: Some(mark.col() + 1 + usize::from(self.has_bom && mark.line() == 1)),
+            offset: Some(mark.index() + usize::from(self.has_bom)),
+        }
     }
 
     fn event(&mut self, pointer: &str) -> Result<(Event, Marker)> {
@@ -200,18 +215,8 @@ impl Reader<'_> {
             return Err(self.error("LIMIT_NODES", "Document exceeds node limit", pointer, mark));
         }
         if self.capture_locations {
-            self.locations.insert(
-                pointer.into(),
-                Location {
-                    address: Address {
-                        uri: self.uri.into(),
-                        pointer: pointer.into(),
-                    },
-                    line: Some(mark.line()),
-                    column: Some(mark.col() + 1),
-                    offset: Some(mark.index()),
-                },
-            );
+            self.locations
+                .insert(pointer.into(), self.locate(pointer, mark));
         }
         let (value, anchor) = match event {
             Event::Scalar(text, style, anchor, tag) => {

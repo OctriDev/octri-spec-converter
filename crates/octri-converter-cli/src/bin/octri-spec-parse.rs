@@ -14,10 +14,34 @@ struct Envelope {
     /// Validate into the shared-node graph instead of a copied-out document.
     #[serde(default)]
     graph: bool,
+    /// The root source follows the envelope's line, unescaped, instead of
+    /// travelling in `input.content`.
+    #[serde(default)]
+    content_follows: bool,
 }
 
 fn failure(code: &str, message: &str) -> ParserError {
     ParserError::new(code, message, Address::default())
+}
+
+fn decode(text: &str) -> octri_parser::Result<Envelope> {
+    octri_parser::wire::decode_json("", text)
+        .map_err(|error| failure("INVALID_REQUEST", &error.message))
+}
+
+/// Reads `<envelope>\n<source text>`. Any other input is left to `decode`,
+/// as is input over the transport limit, which was cut short while reading.
+fn decode_framed(raw: &str) -> Option<Envelope> {
+    if raw.len() > MAX_BYTES {
+        return None;
+    }
+    let (line, source) = raw.split_once('\n')?;
+    let mut envelope = decode(line).ok()?;
+    if !envelope.content_follows || envelope.request.input.content.is_some() {
+        return None;
+    }
+    envelope.request.input.content = Some(source.to_owned());
+    Some(envelope)
 }
 
 fn check_limits(limits: &Limits) -> octri_parser::Result<()> {
@@ -61,10 +85,19 @@ fn execute() -> octri_parser::Result<Report> {
         .take(MAX_BYTES as u64 + 1)
         .read_to_string(&mut raw)
         .map_err(|_| failure("INVALID_REQUEST", "Request must contain valid UTF-8 JSON"))?;
-    let envelope: Envelope = octri_parser::wire::decode_json("", &raw)
-        .map_err(|error| failure("INVALID_REQUEST", &error.message))?;
+    let envelope = match decode_framed(&raw) {
+        Some(envelope) => envelope,
+        None => decode(&raw)?,
+    };
+    drop(raw);
     if envelope.abi_version != 1 {
         return Err(failure("ABI_VERSION", "Expected parser ABI version 1"));
+    }
+    if envelope.content_follows && envelope.request.input.content.is_none() {
+        return Err(failure(
+            "INVALID_REQUEST",
+            "contentFollows requires the source text after the envelope's line",
+        ));
     }
     check_limits(&envelope.request.options.limits)?;
     let resolve = &envelope.request.options.resolve;

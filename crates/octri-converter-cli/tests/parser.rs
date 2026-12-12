@@ -4,6 +4,10 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 fn execute(input: Value) -> Result<(i32, Value), Box<dyn std::error::Error>> {
+    execute_text(&input.to_string())
+}
+
+fn execute_text(input: &str) -> Result<(i32, Value), Box<dyn std::error::Error>> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_octri-spec-parse"))
         .arg("execute")
         .stdin(Stdio::piped())
@@ -13,7 +17,7 @@ fn execute(input: Value) -> Result<(i32, Value), Box<dyn std::error::Error>> {
         .stdin
         .take()
         .ok_or("stdin missing")?
-        .write_all(input.to_string().as_bytes())?;
+        .write_all(input.as_bytes())?;
     let output = child.wait_with_output()?;
     Ok((
         output.status.code().ok_or("worker terminated")?,
@@ -198,5 +202,41 @@ fn hosted_parser_returns_the_shared_graph_on_request() -> Result<(), Box<dyn std
     assert!(graph["root"].is_u64() && graph["nodes"].as_array().is_some_and(|n| !n.is_empty()));
     assert_eq!(graph["origins"], json!([]));
     assert!(report["Ok"].get("inspection").is_none_or(Value::is_null));
+    Ok(())
+}
+
+#[test]
+fn source_text_after_the_envelope_matches_escaped_content() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut framed = request();
+    framed["request"]["input"]["uri"] = json!("memory://host/api.yaml");
+    // Newlines, escapes and trailing whitespace must arrive unchanged.
+    let content = "openapi: 3.2.1\ninfo:\n  title: \"Caf\u{e9} \\u00e9 \u{1f600}\"\n  version: '1'\npaths:\n  /events:\n    $ref: events.json\n\n";
+    framed["request"]["input"]["content"] = json!(content);
+    let escaped = execute(framed.clone())?;
+    assert_eq!(escaped.0, 0, "{}", escaped.1);
+    assert!(
+        escaped.1["Ok"]["sources"]
+            .as_array()
+            .is_some_and(|sources| sources.iter().any(|source| source["text"] == content)),
+        "{}",
+        escaped.1
+    );
+
+    framed["request"]["input"]
+        .as_object_mut()
+        .ok_or("input missing")?
+        .remove("content");
+    framed["contentFollows"] = json!(true);
+    assert_eq!(execute_text(&format!("{framed}\n{content}"))?, escaped);
+
+    // Content in both places, or in neither, is a malformed request.
+    let (code, missing) = execute(framed.clone())?;
+    assert_eq!(code, 2);
+    assert_eq!(missing["Err"]["diagnostics"][0]["code"], "INVALID_REQUEST");
+    framed["request"]["input"]["content"] = json!(content);
+    let (code, both) = execute_text(&format!("{framed}\n{content}"))?;
+    assert_eq!(code, 2);
+    assert_eq!(both["Err"]["diagnostics"][0]["code"], "INVALID_REQUEST");
     Ok(())
 }
