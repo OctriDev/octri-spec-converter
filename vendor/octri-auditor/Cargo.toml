@@ -13,7 +13,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 url.workspace = true
-jsonschema = { version = "0.58.6", default-features = false, features = ["arbitrary-precision"] }
+jsonschema = { version = "0.65.0", default-features = false, features = ["arbitrary-precision"] }
 semver = "1.0"
 percent-encoding = "2.3"
 
