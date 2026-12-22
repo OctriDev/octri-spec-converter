@@ -146,7 +146,11 @@ after(async () => {
         expectedCases: cases.length,
         validator: { name: validator.name, version: validator.version },
         nativeSha256: createHash("sha256")
-          .update(await readFile("target/release/octri-spec-convert"))
+          .update(
+            await readFile(
+              `target/release/octri-spec-convert${process.platform === "win32" ? ".exe" : ""}`,
+            ),
+          )
           .digest("hex"),
         corpusSha256,
         outcomes,
